@@ -23,6 +23,13 @@ import (
 	"github.com/openai/openai-go/option"
 )
 
+var (
+	//map to store alias to full model ID
+	modelConfig = make(map[string]string)
+	//var to store default alias
+	defaultModelAlias string
+)
+
 // Create a custom registry for metrics
 var registry = prometheus.NewRegistry()
 var promautoFactory = promauto.With(registry)
@@ -36,6 +43,7 @@ type ChatRequest struct {
 	Messages []Message `json:"messages"`
 	Message  string    `json:"message"`
 	Format   string    `json:"format,omitempty"` // Optional format parameter
+	Model    string    `json:"model,omitempty"` //update struct with model field
 }
 
 type MetricLog struct {
@@ -311,6 +319,26 @@ func getLlamaCppMetrics(model string) *LlamaCppMetrics {
 }
 
 func main() {
+	//read environemnt variables with fall back if necessary
+	fastModel := os.Getenv("MODEL_FAST")
+    if fastModel == "" {
+        fastModel = "ai/llama3.2:1B-Q4_0"
+    }
+
+    accurateModel := os.Getenv("MODEL_ACCURATE")
+    if accurateModel == "" {
+        accurateModel = "ai/llama3.2:1B-Q8_0"
+    }
+
+    defaultModelAlias = os.Getenv("DEFAULT_MODEL_ALIAS")
+    if defaultModelAlias == "" {
+        defaultModelAlias = "fast"
+    }
+
+	//populate mapping
+	modelConfig["fast"] = fastModel
+    modelConfig["accurate"] = accurateModel
+
 	log.Println("Starting GenAI App with observability")
 
 	// Get configuration from environment
@@ -371,30 +399,41 @@ func main() {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.WriteHeader(http.StatusOK)
 		
+		//resolve model from query param
+		requestedAlias := r.URL.Query().Get("model")
+
+		effectiveAlias := requestedAlias
+        if _, exists := modelConfig[effectiveAlias]; !exists {
+            effectiveAlias = defaultModelAlias
+        }
+
+		targetModelID := modelConfig[effectiveAlias]
+
 		// Check if the model is a llama.cpp model
-		isLlamaCpp := strings.Contains(strings.ToLower(model), "llama") || 
+		isLlamaCpp := strings.Contains(strings.ToLower(targetModelID), "llama") || 
 			            strings.Contains(baseURL, "llama.cpp")
 		
 		// Add model information to the health response
 		modelInfo := map[string]interface{}{
-			"model": model,
+			"alias": effectiveAlias,
+			"model": targetModelID,
 		}
 		
 		// Add context window size if available
 		if isLlamaCpp {
 			modelInfo["modelType"] = "llama.cpp"
-			contextSize := int(getGaugeValueWithLabels(llamacppContextSize, model))
+			contextSize := int(getGaugeValueWithLabels(llamacppContextSize, targetModelID))
 			if contextSize > 0 {
 				modelInfo["contextWindow"] = contextSize
 			} else {
 				// Default context window for the model if not set yet
-				if strings.Contains(model, "1B") {
+				if strings.Contains(targetModelID, "1B") {
 					modelInfo["contextWindow"] = 2048
-				} else if strings.Contains(model, "7B") {
+				} else if strings.Contains(targetModelID, "7B") {
 					modelInfo["contextWindow"] = 4096
-				} else if strings.Contains(model, "13B") {
+				} else if strings.Contains(targetModelID, "13B") {
 					modelInfo["contextWindow"] = 4096
-				} else if strings.Contains(model, "70B") {
+				} else if strings.Contains(targetModelID, "70B") {
 					modelInfo["contextWindow"] = 8192 
 				} else {
 					modelInfo["contextWindow"] = 4096 // Default
@@ -613,6 +652,10 @@ func handleChat(client *openai.Client, model string, apiBaseURL string) http.Han
 			return
 		}
 
+		//route inference requests
+		requestedModel := resolveModelID(req.Model)
+		
+
 		// Set headers for SSE
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -627,7 +670,7 @@ func handleChat(client *openai.Client, model string, apiBaseURL string) http.Han
 		inputTokens += len(req.Message) / 4
 		
 		// Track metrics for input tokens
-		chatTokensCounter.WithLabelValues("input", model).Add(float64(inputTokens))
+		chatTokensCounter.WithLabelValues("input", requestedModel).Add(float64(inputTokens))
 
 		// Start model timing
 		start := time.Now()
@@ -675,7 +718,7 @@ func handleChat(client *openai.Client, model string, apiBaseURL string) http.Han
 		
 		param := openai.ChatCompletionNewParams{
 			Messages: openai.F(messages),
-			Model:    openai.F(model),
+			Model:    openai.F(requestedModel), //changed to resolved model
 		}
 
 		// Set prompt evaluation start time for llama.cpp metrics
@@ -695,7 +738,7 @@ func handleChat(client *openai.Client, model string, apiBaseURL string) http.Han
 				if strings.Contains(strings.ToLower(model), "llama") || 
 				   strings.Contains(apiBaseURL, "llama.cpp") {
 					promptEvalTime := firstTokenTime.Sub(promptEvalStartTime)
-					llamacppPromptEvalTime.WithLabelValues(model).Observe(promptEvalTime.Seconds())
+					llamacppPromptEvalTime.WithLabelValues(requestedModel).Observe(promptEvalTime.Seconds())
 				}
 			}
 
@@ -717,20 +760,20 @@ func handleChat(client *openai.Client, model string, apiBaseURL string) http.Han
 			totalTime := time.Since(firstTokenTime).Seconds()
 			if totalTime > 0 && outputTokens > 0 {
 				tokensPerSecond := float64(outputTokens) / totalTime
-				llamacppTokensPerSecond.WithLabelValues(model).Set(tokensPerSecond)
+				llamacppTokensPerSecond.WithLabelValues(requestedModel).Set(tokensPerSecond)
 			}
 		}
 
 		// Record metrics
 		requestDuration.WithLabelValues(r.Method, r.URL.Path).Observe(time.Since(start).Seconds())
 		requestCounter.WithLabelValues(r.Method, r.URL.Path, "200").Inc()
-		chatTokensCounter.WithLabelValues("output", model).Add(float64(outputTokens))
-		modelLatency.WithLabelValues(model, "inference").Observe(time.Since(modelStartTime).Seconds())
+		chatTokensCounter.WithLabelValues("output", requestedModel).Add(float64(outputTokens))
+		modelLatency.WithLabelValues(requestedModel, "inference").Observe(time.Since(modelStartTime).Seconds())
 		
 		if !firstTokenTime.IsZero() {
 			ttft := firstTokenTime.Sub(modelStartTime).Seconds()
 			log.Printf("Time to first token: %.3f seconds", ttft)
-			firstTokenLatency.WithLabelValues(model).Observe(ttft)
+			firstTokenLatency.WithLabelValues(requestedModel).Observe(ttft)
 		}
 
 		if err := stream.Err(); err != nil {
@@ -739,4 +782,20 @@ func handleChat(client *openai.Client, model string, apiBaseURL string) http.Han
 			return
 		}
 	}
+}
+
+//take a user alias and return full modelID.
+func resolveModelID(requestedAlias string) string {
+	//1. if no model specified use default.
+	if requestedAlias == "" {
+		requestedAlias = defaultModelAlias
+	}
+
+	//2. check if the alias exists in our map
+	if modelID, exists := modelConfig[requestedAlias]; exists {
+		return modelID
+	}
+
+	//3. If invalid alias default fallback
+	return modelConfig[defaultModelAlias]
 }

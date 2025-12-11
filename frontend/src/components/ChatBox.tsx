@@ -5,13 +5,18 @@ import { MessageInput } from './MessageInput';
 import { SimplifiedMetrics } from './SimplifiedMetrics';
 import { ModelInfoCard } from './ModelInfoCard';
 
-export default function ChatBox() {
+interface ChatBoxProps {
+  model: string;
+}
+
+// --- TASK 2: Destructure the model prop here ---
+export default function ChatBox({ model }: ChatBoxProps) {
   const [input, setInput] = useState('');
   const [isLoading, setLoading] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [showMetrics, setShowMetrics] = useState(true); // Default to true to show metrics
-  const [showModelInfo, setShowModelInfo] = useState(false); // Toggle for model info panel
+  const [showMetrics, setShowMetrics] = useState(true); 
+  const [showModelInfo, setShowModelInfo] = useState(false); 
   const [messageMetrics, setMessageMetrics] = useState<Record<string, MessageMetrics>>({});
   const [modelInfo, setModelInfo] = useState<ModelMetadata | null>(null);
 
@@ -28,7 +33,10 @@ export default function ChatBox() {
 
     // Fetch model information
     fetchModelInfo();
-  }, []);
+    
+    // --- TASK 2: Re-fetch when model changes ---
+  }, [model]); 
+  // ------------------------------------------
 
   // Save messages to local storage when they change
   useEffect(() => {
@@ -37,7 +45,9 @@ export default function ChatBox() {
 
   const fetchModelInfo = async () => {
     try {
-      const response = await fetch('http://localhost:8080/health');
+      // --- TASK 2: Use the model prop in the health check URL ---
+      const response = await fetch(`http://localhost:8080/health?model=${model}`);
+      // --------------------------------------------------------
       if (response.ok) {
         const data = await response.json();
         if (data.model_info) {
@@ -62,7 +72,7 @@ export default function ChatBox() {
       const requestStartTime = performance.now();
       const tokensIn = estimateTokenCount(currentInput);
       
-      console.log('Input tokens calculated:', tokensIn); // Debug log
+      console.log('Input tokens calculated:', tokensIn); 
       
       const metric: MessageMetrics = {
         requestTime: requestStartTime,
@@ -84,20 +94,28 @@ export default function ChatBox() {
       };
       
       setMessages(prev => [...prev, userMessage]);
-      console.log('User message with metrics:', userMessage); // Debug log
+      console.log('User message with metrics:', userMessage); 
 
       // Send message to the backend
       const response = await fetch('http://localhost:8080/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: currentInput, messages: messages }),
+        body: JSON.stringify({ 
+            message: currentInput, 
+            messages: messages,
+            // --- TASK 2: Send the selected model to the backend ---
+            model: model
+            // ----------------------------------------------------
+        }),
       });
 
-      if (response.status !== 200) {
+      // --- FIXED: Replaced invalid type comparison with standard response check ---
+      if (!response.ok) {
         setError(`Error: ${response.statusText || 'Failed to get response'}`);
         logError('api_error', response.status, currentInput.length);
         return;
       }
+      // ------------------------------------------------------------------------
 
       await handleStreamResponse(response, messageId, requestStartTime);
     } catch (error) {
@@ -132,7 +150,7 @@ export default function ChatBox() {
       done = doneReading;
       const chunk = decoder.decode(value, { stream: true });
       
-      tokenCount += chunk.length > 0 ? 1 : 0; // Approximate token count
+      tokenCount += chunk.length > 0 ? 1 : 0; 
       
       // Record time to first token
       if (!hasReceivedFirstToken && chunk.length > 0) {
@@ -194,7 +212,7 @@ export default function ChatBox() {
   const estimateTokenCount = (text: string): number => {
     // Very rough token estimation (4 chars per token on average)
     const count = Math.ceil(text.length / 4);
-    return count > 0 ? count : 1; // Ensure at least 1 token for any non-empty text
+    return count > 0 ? count : 1; 
   };
 
   const logMetrics = async (messageId: string, tokenCount: number, responseTime: number) => {
@@ -285,17 +303,17 @@ export default function ChatBox() {
         </div>
       </div>
       
-      {/* Show model info card when expanded */}
+      {/* show model info card*/}
       {showModelInfo && modelInfo && (
         <div className="px-3 pt-2">
           <ModelInfoCard modelInfo={modelInfo} />
         </div>
       )}
       
-      {/* Use the simplified metrics component with collapsed/expandable functionality */}
+      {/* simplified metric component */}
       {showMetrics && <SimplifiedMetrics isVisible={showMetrics} messages={messages} />}
       
-      {/* Add max-height and overflow to make message list scrollable but not take up entire screen */}
+      {/*makes message lsit scrollable*/}
       <div className="flex-1 overflow-y-auto">
         <MessageList messages={messages} showTokenCount={true} />
       </div>

@@ -18,6 +18,8 @@ function App() {
   });
   
   const [modelInfo, setModelInfo] = useState<ModelMetadata | null>(null);
+  //new state for model alias
+  const [modelAlias, setModelAlias] = useState("fast");
 
   // Listen for changes to system preference
   useEffect(() => {
@@ -60,9 +62,14 @@ function App() {
     }
   }, [darkMode]);
 
-  const fetchModelInfo = async () => {
+  //new
+  useEffect(() => {
+    fetchModelInfo(modelAlias);
+  }, [modelAlias]);
+
+  const fetchModelInfo = async (currentModel = modelAlias) => {
     try {
-      const response = await fetch('http://localhost:8080/health');
+      const response = await fetch(`http://localhost:8080/health?model=${currentModel}`);
       if (response.ok) {
         const data = await response.json();
         if (data.model_info) {
@@ -85,9 +92,9 @@ function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-white dark:bg-gray-900 dark:text-white transition-colors duration-200">
-      <Header toggleDarkMode={toggleDarkMode} darkMode={darkMode} />
+      <Header toggleDarkMode={toggleDarkMode} darkMode={darkMode} modelAlias={modelAlias} setModelAlias={setModelAlias}/>
       <div className="flex-1 p-4">
-        <ChatBox />
+        <ChatBox model={modelAlias}/>
       </div>
       <footer className="text-center p-4 text-sm text-gray-500 dark:text-gray-400">
         <p>
